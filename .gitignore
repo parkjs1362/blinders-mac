@@ -3,3 +3,6 @@ build/
 dist/
 .DS_Store
 Resources/AppIcon.iconset/
+.env
+.env.*
+!.env.example
