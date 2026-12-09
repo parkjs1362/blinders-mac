@@ -4,14 +4,7 @@ import ServiceManagement
 
 enum Copy {
     static var code: String {
-        let lang = Locale.preferredLanguages.first?.lowercased() ?? "en"
-        if lang.hasPrefix("ko") { return "ko" }
-        if lang.hasPrefix("ja") { return "ja" }
-        if lang.hasPrefix("zh") { return "zh" }
-        if lang.hasPrefix("es") { return "es" }
-        if lang.hasPrefix("de") { return "de" }
-        if lang.hasPrefix("fr") { return "fr" }
-        return "en"
+        languageCode(preferredFirst: Locale.preferredLanguages.first)
     }
 
     static func s(_ strings: [String: String]) -> String {
@@ -68,22 +61,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     override init() {
         let defaults = UserDefaults.standard
-        let stored = defaults.object(forKey: "percent") as? Int
-        let initial = ((stored ?? 50) / 10) * 10
-        percent = min(100, max(0, initial))
-        let saved = defaults.object(forKey: "savedPercent") as? Int
-        let savedInitial = ((saved ?? max(percent, 10)) / 10) * 10
-        savedPercent = min(100, max(10, savedInitial))
+        percent = initialPercent(stored: defaults.object(forKey: "percent") as? Int)
+        savedPercent = initialSavedPercent(stored: defaults.object(forKey: "savedPercent") as? Int, percent: percent)
         let menuBarStored = defaults.object(forKey: "showInMenuBar") as? Bool
         let dockStored = defaults.object(forKey: "showInDock") as? Bool
-        var menuBarOn = menuBarStored ?? true
-        var dockOn = dockStored ?? true
-        if !menuBarOn && !dockOn {
-            menuBarOn = true
-            dockOn = true
-        }
-        showInMenuBar = menuBarOn
-        showInDock = dockOn
+        let presence = presenceFlags(menuBarStored: menuBarStored, dockStored: dockStored)
+        showInMenuBar = presence.menuBar
+        showInDock = presence.dock
         super.init()
         if menuBarStored == false && dockStored == false { storePresence() }
     }
@@ -158,7 +142,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.onEnabled = { [weak self] on in
             guard let self else { return }
             if on {
-                if self.percent == 0 { self.percent = self.savedPercent >= 10 ? self.savedPercent : 50 }
+                if self.percent == 0 { self.percent = percentWhenEnabled(savedPercent: self.savedPercent) }
             } else if self.percent > 0 {
                 self.savedPercent = self.percent
                 self.percent = 0
@@ -386,7 +370,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard statusItem != nil else { return }
         let trusted = accessibilityTrusted(prompt: false)
         refreshSettings()
-        let show = trusted && percent > 0 && !isPaused && !fnDown
+        let show = shouldDim(trusted: trusted, percent: percent, paused: isPaused, functionKeyDown: fnDown)
         let animated = show != wasShowing
         wasShowing = show
         if !show {
@@ -410,7 +394,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         if percent == 0 {
-            percent = savedPercent >= 10 ? savedPercent : 50
+            percent = percentWhenEnabled(savedPercent: savedPercent)
         } else {
             savedPercent = percent
             percent = 0
@@ -420,7 +404,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func step(_ delta: Int) {
-        let snapped = min(100, max(0, ((percent + delta) / 10) * 10))
+        let snapped = steppedPercent(percent: percent, delta: delta)
         if snapped > 0 { savedPercent = snapped }
         percent = snapped
         store()
@@ -463,9 +447,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func remainingMinutes() -> Int {
-        guard let pauseUntil else { return 1 }
-        let seconds = max(1, pauseUntil.timeIntervalSinceNow)
-        return max(1, Int((seconds / 60).rounded(.up)))
+        remainingPauseMinutes(secondsRemaining: pauseUntil?.timeIntervalSinceNow)
     }
 
     private func store() {

@@ -39,7 +39,7 @@ final class Overlay {
 
     func apply(target: DimTarget, percent: Int, covered: CGDirectDisplayID?, animated: Bool) {
         syncScreens()
-        let alpha = CGFloat(percent) / 100
+        let alpha = shadeAlpha(percent: percent)
         switch target {
         case .hidden:
             hideAll(animated: animated)

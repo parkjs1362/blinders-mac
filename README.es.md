@@ -36,15 +36,17 @@ Como las anteojeras de un caballo de carreras: la ventana que usas se queda bril
 
 ## Funciones
 
-- **Atenuación del foco.** La ventana de delante sigue brillante. Las demás ventanas y el escritorio se atenúan en todas las pantallas.
-- **La barra de menús y el Dock siguen brillantes.**
-- **Oscuridad** del 10% al 90%. El valor inicial es 50%.
-- **Pausa** de 10 minutos o 1 hora.
-- **Abrir al iniciar sesión,** después de colocar la app en `/Applications`.
-- **Barra de menús y Dock.** Se pueden mostrar u ocultar por separado. Uno de los dos sigue visible para poder abrir Blinders.
-- **Un clic en el escritorio** quita la sombra. Al elegir otra ventana, vuelve.
-- **Si la app de delante no tiene ventana,** se oscurece toda la pantalla.
-- **Pantalla completa:** la pantalla ocupada por la ventana de delante se queda brillante. Las otras siguen atenuadas.
+- **Atenuación del foco.** La ventana de delante sigue brillante. Las demás ventanas y el escritorio se atenúan en todas las pantallas. La sombra no recibe clics.
+- **La barra de menús y el Dock siguen brillantes.** La sombra usa el nivel de una ventana normal, así que la barra de menús y el Dock quedan por encima.
+- **Oscuridad** del 10% al 90%. El valor inicial es 50%. En el siguiente arranque, el valor guardado se redondea hacia abajo a un múltiplo de 10.
+- **Pausa** de 10 minutos o 1 hora. La etiqueta redondea el tiempo restante hacia arriba al minuto, y muestra al menos 1 minuto. Al salir se olvida. **Reanudar** la termina antes.
+- **Abrir al iniciar sesión,** después de colocar la app en `/Applications`. La app no comprueba esa carpeta. Si macOS rechaza el ítem de inicio, la página App muestra el error.
+- **Barra de menús y Dock.** Se pueden mostrar u ocultar por separado. Uno de los dos sigue visible. Si ambos se guardaron ocultos, los dos vuelven a mostrarse.
+- **Un clic en el escritorio** quita la sombra. Es Finder sin ventana. Una ventana de Finder sigue brillante como cualquier otra. Al elegir una ventana, la sombra vuelve.
+- **Si una app de delante que no es Finder no tiene ventana,** se atenúa cada pantalla, para no tratar una app de fondo como la que estás usando.
+- **Ventana delantera grande.** Si cubre más del 90% del área de una pantalla, esa pantalla se queda brillante. Las otras siguen atenuadas. Si dos pantallas cumplen, solo se queda brillante la primera que Blinders ve.
+- **Accesibilidad.** No hay atenuación hasta permitir Blinders. No usa Grabación de pantalla. Si está desactivada al arrancar, se abren los Ajustes.
+- **Una sola copia en marcha.** Abrir Blinders otra vez muestra los Ajustes de la copia que ya se está ejecutando.
 
 ## Descargar
 
@@ -57,12 +59,25 @@ El icono del Dock es una ventana partida en una mitad clara y una mitad oscura. 
 
 ## Compilar
 
+Swift tools 5.9 y macOS 14 o posterior.
+
 ```bash
 ./scripts/bundle.sh
 open build/Blinders.app
 ```
 
+`scripts/bundle.sh` hace una compilación de release, arma `build/Blinders.app` con `Info.plist` y `Resources/AppIcon.icns`, y lo firma ad hoc como `com.joonit.blinders`. El script no lee variables de entorno.
+
 Una compilación nueva cambia la firma, así que hay que apagar y volver a encender Accesibilidad.
+
+```bash
+swift test
+swift run Blinders --self-check
+```
+
+`swift test` comprueba las reglas de atenuación sin abrir una ventana. `--self-check` comprueba cómo una app de delante se convierte en sombra y termina. No pide Accesibilidad.
+
+Mapa del código: [docs/structure.md](docs/structure.md).
 
 ## Licencia
 
