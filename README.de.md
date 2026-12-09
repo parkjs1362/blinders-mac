@@ -36,15 +36,17 @@ Wie Scheuklappen beim Rennpferd: Das Fenster, das du benutzt, bleibt hell, der R
 
 ## Funktionen
 
-- **Fokus-Dimmung.** Das vordere Fenster bleibt hell. Andere Fenster und der Schreibtisch werden auf jedem Display dunkler.
-- **Menüleiste und Dock bleiben hell.**
-- **Dunkelheit** von 10% bis 90%. Standard ist 50%.
-- **Pause** für 10 Minuten oder 1 Stunde.
-- **Beim Anmelden öffnen,** nachdem die App in `/Applications` liegt.
-- **Menüleiste und Dock.** Jedes lässt sich ein- oder ausblenden. Eines bleibt sichtbar, damit sich Blinders wieder öffnen lässt.
-- **Ein Klick auf den Schreibtisch** nimmt die Abdunklung weg. Ein neues Fenster holt sie zurück.
-- **Hat die vordere App kein Fenster,** wird der ganze Bildschirm dunkel.
-- **Vollbild:** Ein Display, das das vordere Fenster füllt, bleibt hell. Die anderen bleiben gedimmt.
+- **Fokus-Dimmung.** Das vordere Fenster bleibt hell. Andere Fenster und der Schreibtisch werden auf jedem Display dunkler. Die Abdunklung nimmt keine Klicks an.
+- **Menüleiste und Dock bleiben hell.** Die Abdunklung liegt auf normaler Fensterebene, darum bleiben Menüleiste und Dock darüber.
+- **Dunkelheit** von 10% bis 90%. Standard ist 50%. Beim nächsten Start wird ein gespeicherter Wert auf ein Vielfaches von 10 abgerundet.
+- **Pause** für 10 Minuten oder 1 Stunde. Die Anzeige rundet die Restzeit auf die nächste Minute auf und zeigt mindestens 1 Minute. Beenden vergisst die Pause. **Fortsetzen** beendet sie früher.
+- **Beim Anmelden öffnen,** nachdem die App in `/Applications` liegt. Die App prüft den Ordner nicht. Lehnt macOS das Anmeldeobjekt ab, zeigt die App-Seite den Fehler.
+- **Menüleiste und Dock.** Jedes lässt sich ein- oder ausblenden. Eines bleibt sichtbar. Waren beide aus gespeichert, gehen beide wieder an.
+- **Ein Klick auf den Schreibtisch** nimmt die Abdunklung weg. Das ist der Finder ohne Fenster. Ein Finder-Fenster bleibt hell wie jedes andere. Ein neues Fenster holt die Abdunklung zurück.
+- **Hat eine vordere App außer dem Finder kein Fenster,** wird jedes Display dunkler, damit eine Hintergrund-App nicht als das genutzte Fenster gilt.
+- **Großes vorderes Fenster.** Deckt es mehr als 90% der Fläche eines Displays, bleibt dieses Display hell. Die anderen bleiben gedimmt. Treffen zwei Displays zu, bleibt nur das erste hell, das Blinders sieht.
+- **Bedienungshilfen.** Ohne Freigabe bleibt alles hell. Bildschirmaufnahme wird nicht benutzt. Ist die Freigabe beim Start aus, öffnen sich die Einstellungen.
+- **Eine laufende Kopie.** Blinders noch einmal öffnen zeigt die Einstellungen der Kopie, die schon läuft.
 
 ## Download
 
@@ -57,12 +59,25 @@ Das Dock-Symbol ist ein Fenster, halb hell und halb dunkel. Ein Klick auf das Do
 
 ## Bauen
 
+Swift-Tools 5.9 und macOS 14 oder neuer.
+
 ```bash
 ./scripts/bundle.sh
 open build/Blinders.app
 ```
 
+`scripts/bundle.sh` baut ein Release, packt `build/Blinders.app` mit `Info.plist` und `Resources/AppIcon.icns` und signiert es ad hoc als `com.joonit.blinders`. Das Skript liest keine Umgebungsvariablen.
+
 Ein neuer Build ändert die Signatur. Bedienungshilfen müssen danach aus- und wieder eingeschaltet werden.
+
+```bash
+swift test
+swift run Blinders --self-check
+```
+
+`swift test` prüft die Dimmregeln, ohne ein Fenster zu öffnen. `--self-check` prüft, wie eine vordere App zur Abdunklung wird, und beendet sich. Es fragt nicht nach Bedienungshilfen.
+
+Quellübersicht: [docs/structure.md](docs/structure.md).
 
 ## Lizenz
 

@@ -36,15 +36,17 @@ Comme les œillères d'un cheval de course : la fenêtre utilisée reste claire,
 
 ## Fonctions
 
-- **Assombrissement du focus.** La fenêtre de devant reste claire. Les autres fenêtres et le bureau s'assombrissent sur chaque écran.
-- **La barre des menus et le Dock restent clairs.**
-- **Obscurité** de 10 % à 90 %. La valeur de départ est 50 %.
-- **Pause** de 10 minutes ou 1 heure.
-- **Ouverture à la connexion,** une fois l'app placée dans `/Applications`.
-- **Barre des menus et Dock.** Chacun peut être affiché ou masqué. L'un des deux reste visible pour rouvrir Blinders.
-- **Un clic sur le bureau** retire l'ombre. Choisir une fenêtre la fait revenir.
-- **Si l'app de devant n'a pas de fenêtre,** tout l'écran s'assombrit.
-- **Plein écran :** l'écran rempli par la fenêtre de devant reste clair. Les autres restent assombris.
+- **Assombrissement du focus.** La fenêtre de devant reste claire. Les autres fenêtres et le bureau s'assombrissent sur chaque écran. L'ombre ne prend pas les clics.
+- **La barre des menus et le Dock restent clairs.** L'ombre est au niveau d'une fenêtre normale, donc la barre des menus et le Dock restent au-dessus.
+- **Obscurité** de 10 % à 90 %. La valeur de départ est 50 %. Au lancement suivant, une valeur enregistrée est arrondie vers le bas au multiple de 10.
+- **Pause** de 10 minutes ou 1 heure. L'indication arrondit le temps restant à la minute supérieure, et affiche au moins 1 minute. Quitter l'oublie. **Reprendre** l'arrête plus tôt.
+- **Ouverture à la connexion,** une fois l'app placée dans `/Applications`. L'app ne vérifie pas ce dossier. Si macOS refuse l'élément de connexion, la page App affiche l'erreur.
+- **Barre des menus et Dock.** Chacun peut être affiché ou masqué. L'un des deux reste visible. Si les deux étaient enregistrés comme masqués, les deux reviennent.
+- **Un clic sur le bureau** retire l'ombre. C'est le Finder sans fenêtre. Une fenêtre du Finder reste claire comme les autres. Choisir une fenêtre ramène l'ombre.
+- **Si une app de devant autre que le Finder n'a pas de fenêtre,** chaque écran s'assombrit, pour ne pas prendre une app en arrière-plan pour celle qui est utilisée.
+- **Grande fenêtre de devant.** Si elle couvre plus de 90 % de la surface d'un écran, cet écran reste clair. Les autres restent assombris. Si deux écrans conviennent, seul le premier que Blinders voit reste clair.
+- **Accessibilité.** Pas d'assombrissement tant que Blinders n'est pas autorisé. L'enregistrement de l'écran n'est pas utilisé. S'il est désactivé au lancement, les Réglages s'ouvrent.
+- **Une seule copie lancée.** Ouvrir Blinders à nouveau affiche les Réglages de la copie déjà lancée.
 
 ## Télécharger
 
@@ -57,12 +59,25 @@ L'icône du Dock est une fenêtre coupée en une moitié claire et une moitié s
 
 ## Compiler
 
+Swift tools 5.9 et macOS 14 ou plus récent.
+
 ```bash
 ./scripts/bundle.sh
 open build/Blinders.app
 ```
 
+`scripts/bundle.sh` fait une compilation release, assemble `build/Blinders.app` avec `Info.plist` et `Resources/AppIcon.icns`, et le signe ad hoc comme `com.joonit.blinders`. Le script ne lit aucune variable d'environnement.
+
 Une nouvelle compilation change la signature. Il faut alors désactiver puis réactiver Accessibilité.
+
+```bash
+swift test
+swift run Blinders --self-check
+```
+
+`swift test` vérifie les règles d'assombrissement sans ouvrir de fenêtre. `--self-check` vérifie comment une app de devant devient une ombre, puis quitte. Il ne demande pas Accessibilité.
+
+Plan des sources : [docs/structure.md](docs/structure.md).
 
 ## Licence
 
