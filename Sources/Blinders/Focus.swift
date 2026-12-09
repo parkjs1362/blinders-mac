@@ -1,53 +1,29 @@
 import AppKit
 import ApplicationServices
+import BlindersCore
 
 // Private, but it is the call that returns a window number with only the
 // Accessibility permission. Screen Recording is not required.
 @_silgen_name("_AXUIElementGetWindow")
 private func axWindowID(_ element: AXUIElement, _ identifier: UnsafeMutablePointer<CGWindowID>) -> AXError
 
-enum DimTarget: Equatable, CustomStringConvertible {
-    case behind(CGWindowID)
-    case coverAll
-    case hidden
+// ponytail: one slot for the process. Split per monitor if two watchers exist.
+private let readIssues = IssueLog()
+private let observerIssues = IssueLog()
+private let callbackIssues = IssueLog()
 
-    var description: String {
-        switch self {
-        case .behind(let id): return "behind(\(id))"
-        case .coverAll: return "coverAll"
-        case .hidden: return "hidden"
-        }
+private func noteMissingAXCallbackTarget() {
+    if let line = callbackIssues.record("AX observer callback was missing its target") {
+        Log.error(Log.focus, line)
     }
 }
 
-func dimTarget(bundleID: String?, windowID: CGWindowID?) -> DimTarget {
-    if let windowID, windowID != 0 {
-        return .behind(windowID)
-    }
-    if bundleID == "com.apple.finder" {
-        return .hidden
-    }
-    return .coverAll
-}
-
-func runDimTargetSelfCheck() -> Bool {
-    let cases: [(String?, CGWindowID?, DimTarget)] = [
-        ("com.apple.Safari", 5, .behind(5)),
-        ("com.apple.finder", nil, .hidden),
-        ("com.apple.finder", 0, .hidden),
-        ("com.google.Chrome", nil, .coverAll),
-        (nil, nil, .coverAll),
-    ]
-    for (bundle, wid, expected) in cases where dimTarget(bundleID: bundle, windowID: wid) != expected {
-        return false
-    }
-    return true
-}
-
-struct FrontInfo: Equatable {
-    var bundleID: String?
-    var windowID: CGWindowID?
-    var frame: CGRect?
+func axCodesMatchSDK() -> Bool {
+    AXError.success.rawValue == AXCodes.success
+        && AXError.failure.rawValue == AXCodes.failure
+        && AXError.cannotComplete.rawValue == AXCodes.cannotComplete
+        && AXError.apiDisabled.rawValue == AXCodes.apiDisabled
+        && AXError.noValue.rawValue == AXCodes.noValue
 }
 
 func accessibilityTrusted(prompt: Bool) -> Bool {
@@ -57,38 +33,71 @@ func accessibilityTrusted(prompt: Bool) -> Bool {
     return AXIsProcessTrustedWithOptions(options)
 }
 
+private func axElement(_ value: CFTypeRef) -> AXUIElement? {
+    guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+}
+
+private func axValue(_ value: CFTypeRef) -> AXValue? {
+    guard CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+    return (value as! AXValue)
+}
+
+private func logFocus(_ line: String?, isError: Bool) {
+    guard let line = readIssues.record(line) else { return }
+    if isError {
+        Log.error(Log.focus, line)
+    } else {
+        Log.info(Log.focus, line)
+    }
+}
+
 func readFront() -> FrontInfo {
     guard let app = NSWorkspace.shared.frontmostApplication else {
+        logFocus("frontmost application missing", isError: false)
         return FrontInfo(bundleID: nil, windowID: nil, frame: nil)
     }
     let bundleID = app.bundleIdentifier
     let element = AXUIElementCreateApplication(app.processIdentifier)
     var ref: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &ref) == .success,
-          let ref else {
+    let status = AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &ref)
+    if let report = axAttributeReport(code: status.rawValue) {
+        switch report {
+        case .empty:
+            logFocus("focused window empty (\(status.rawValue))", isError: false)
+        case .error(let code):
+            logFocus("focused window failed (\(code))", isError: true)
+        }
         return FrontInfo(bundleID: bundleID, windowID: nil, frame: nil)
     }
-    let window = ref as! AXUIElement
+    guard let ref else {
+        logFocus("focused window empty (no value)", isError: false)
+        return FrontInfo(bundleID: bundleID, windowID: nil, frame: nil)
+    }
+    guard let window = axElement(ref) else {
+        logFocus("focused window attribute had an unexpected type", isError: true)
+        return FrontInfo(bundleID: bundleID, windowID: nil, frame: nil)
+    }
     var wid: CGWindowID = 0
-    let gotID = axWindowID(window, &wid) == .success && wid != 0
-    return FrontInfo(
-        bundleID: bundleID,
-        windowID: gotID ? wid : nil,
-        frame: axFrame(window).map { roundRect(appKitFrame(fromAX: $0)) }
-    )
+    let idStatus = axWindowID(window, &wid)
+    let windowID = acceptedWindowID(status: idStatus.rawValue, windowID: wid)
+    let frame = axFrame(window).map { roundRect(appKitFrame(fromAX: $0)) }
+    if windowID == nil {
+        let empty = idStatus == .success || idStatus == .noValue || idStatus == .cannotComplete
+        logFocus("window id unavailable (\(idStatus.rawValue))", isError: !empty)
+    } else if frame == nil {
+        logFocus("window frame unavailable", isError: false)
+    } else {
+        logFocus(nil, isError: false)
+    }
+    return FrontInfo(bundleID: bundleID, windowID: windowID, frame: frame)
 }
 
 func coveredDisplayID(frame: CGRect?) -> CGDirectDisplayID? {
-    guard let frame else { return nil }
-    for screen in NSScreen.screens {
-        let overlap = screen.frame.intersection(frame)
-        if overlap.isNull || overlap.isEmpty { continue }
-        let ratio = (overlap.width * overlap.height) / (screen.frame.width * screen.frame.height)
-        if ratio > 0.9 {
-            return screen.displayID
-        }
-    }
-    return nil
+    coveredDisplayID(
+        frame: frame,
+        displays: NSScreen.screens.map { DisplayBounds(id: $0.displayID, frame: $0.frame) }
+    )
 }
 
 extension NSScreen {
@@ -101,19 +110,24 @@ extension NSScreen {
 private func axFrame(_ element: AXUIElement) -> CGRect? {
     var positionRef: CFTypeRef?
     var sizeRef: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionRef) == .success,
-          AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef) == .success,
-          let positionRef, let sizeRef else { return nil }
+    let positionStatus = AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionRef)
+    let sizeStatus = AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef)
+    guard positionStatus == .success, sizeStatus == .success,
+          let positionRef, let sizeRef,
+          let positionValue = axValue(positionRef),
+          let sizeValue = axValue(sizeRef) else { return nil }
     var position = CGPoint.zero
     var size = CGSize.zero
-    guard AXValueGetValue(positionRef as! AXValue, .cgPoint, &position),
-          AXValueGetValue(sizeRef as! AXValue, .cgSize, &size),
-          size.width >= 2, size.height >= 2 else { return nil }
-    return CGRect(origin: position, size: size)
+    guard AXValueGetValue(positionValue, .cgPoint, &position),
+          AXValueGetValue(sizeValue, .cgSize, &size) else { return nil }
+    let rect = CGRect(origin: position, size: size)
+    guard isAcceptedWindowFrame(rect) else { return nil }
+    return rect
 }
 
 private func appKitFrame(fromAX ax: CGRect) -> CGRect {
-    let primary = NSScreen.screens.first { $0.frame.origin == .zero } ?? NSScreen.screens.first
+    let primary = NSScreen.screens.first { $0.frame.origin == .zero && isUsableFrame($0.frame) }
+        ?? NSScreen.screens.first { isUsableFrame($0.frame) }
     let height = primary?.frame.height ?? ax.height
     return CGRect(x: ax.origin.x, y: height - ax.origin.y - ax.height, width: ax.width, height: ax.height)
 }
@@ -175,11 +189,19 @@ final class FocusMonitor {
         let refcon = Unmanaged.passUnretained(self).toOpaque()
         var created: AXObserver?
         let err = AXObserverCreate(pid, { _, _, _, ref in
-            guard let ref else { return }
+            guard let ref else {
+                noteMissingAXCallbackTarget()
+                return
+            }
             let monitor = Unmanaged<FocusMonitor>.fromOpaque(ref).takeUnretainedValue()
             DispatchQueue.main.async { monitor.refresh(force: true) }
         }, &created)
-        guard err == .success, let created else { return }
+        guard err == .success, let created else {
+            if let line = observerIssues.record("AX observer failed (\(err.rawValue))") {
+                Log.error(Log.focus, line)
+            }
+            return
+        }
         let element = AXUIElementCreateApplication(pid)
         let notes = [
             kAXFocusedWindowChangedNotification,
@@ -188,8 +210,21 @@ final class FocusMonitor {
             kAXWindowMiniaturizedNotification,
             kAXWindowDeminiaturizedNotification,
         ]
+        var failed = 0
+        var lastCode = AXError.success
         for note in notes {
-            AXObserverAddNotification(created, element, note as CFString, refcon)
+            let status = AXObserverAddNotification(created, element, note as CFString, refcon)
+            if status != .success {
+                failed += 1
+                lastCode = status
+            }
+        }
+        if failed > 0 {
+            if let line = observerIssues.record("AX notifications failed: \(failed) code \(lastCode.rawValue)") {
+                Log.error(Log.focus, line)
+            }
+        } else {
+            _ = observerIssues.record(nil)
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
         observer = created

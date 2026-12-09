@@ -1,4 +1,5 @@
 import AppKit
+import BlindersCore
 
 final class ShadeWindow: NSWindow {
     let displayID: CGDirectDisplayID
@@ -36,10 +37,11 @@ final class Overlay {
     private var windows: [CGDirectDisplayID: ShadeWindow] = [:]
     private var effectOn = false
     private var hideToken = 0
+    private let screenIssues = IssueLog()
 
     func apply(target: DimTarget, percent: Int, covered: CGDirectDisplayID?, animated: Bool) {
         syncScreens()
-        let alpha = CGFloat(percent) / 100
+        let alpha = CGFloat(shadeAlpha(percent: percent))
         switch target {
         case .hidden:
             hideAll(animated: animated)
@@ -121,7 +123,16 @@ final class Overlay {
     }
 
     private func syncScreens() {
-        let screens = NSScreen.screens.filter { $0.displayID != 0 }
+        let all = NSScreen.screens
+        let screens = all.filter { $0.displayID != 0 && isUsableFrame($0.frame) }
+        if screens.count != all.count {
+            let skipped = all.count - screens.count
+            if let line = screenIssues.record("skipped \(skipped) display with no id or an unusable frame") {
+                Log.info(Log.app, line)
+            }
+        } else {
+            _ = screenIssues.record(nil)
+        }
         let ids = Set(screens.map(\.displayID))
         for id in windows.keys where !ids.contains(id) {
             windows[id]?.orderOut(nil)
