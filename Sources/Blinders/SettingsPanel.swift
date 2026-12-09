@@ -70,7 +70,7 @@ final class SettingsPanel: NSObject {
         ignoreControl = true
         permissionBox.isHidden = trusted
         power.state = enabled ? .on : .off
-        slider.integerValue = min(90, max(10, percent))
+        slider.integerValue = darknessSliderValue(percent)
         percentLabel.stringValue = "\(slider.integerValue)%"
         menuBar.state = menuBarOn ? .on : .off
         dock.state = dockOn ? .on : .off
@@ -475,7 +475,7 @@ final class SettingsPanel: NSObject {
 
     @objc private func sliderChanged() {
         guard !ignoreControl else { return }
-        let value = min(90, max(10, slider.integerValue))
+        let value = darknessSliderValue(slider.integerValue)
         percentLabel.stringValue = "\(value)%"
         onPercent(value)
     }

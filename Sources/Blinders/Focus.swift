@@ -35,6 +35,8 @@ func runDimTargetSelfCheck() -> Bool {
         ("com.apple.Safari", 5, .behind(5)),
         ("com.apple.finder", nil, .hidden),
         ("com.apple.finder", 0, .hidden),
+        ("com.apple.finder", 7, .behind(7)),
+        ("com.google.Chrome", 0, .coverAll),
         ("com.google.Chrome", nil, .coverAll),
         (nil, nil, .coverAll),
     ]
@@ -80,15 +82,11 @@ func readFront() -> FrontInfo {
 
 func coveredDisplayID(frame: CGRect?) -> CGDirectDisplayID? {
     guard let frame else { return nil }
-    for screen in NSScreen.screens {
-        let overlap = screen.frame.intersection(frame)
-        if overlap.isNull || overlap.isEmpty { continue }
-        let ratio = (overlap.width * overlap.height) / (screen.frame.width * screen.frame.height)
-        if ratio > 0.9 {
-            return screen.displayID
-        }
+    let screens = NSScreen.screens
+    guard let index = firstCoveredDisplayIndex(window: frame, displays: screens.map(\.frame)) else {
+        return nil
     }
-    return nil
+    return screens[index].displayID
 }
 
 extension NSScreen {
@@ -108,23 +106,14 @@ private func axFrame(_ element: AXUIElement) -> CGRect? {
     var size = CGSize.zero
     guard AXValueGetValue(positionRef as! AXValue, .cgPoint, &position),
           AXValueGetValue(sizeRef as! AXValue, .cgSize, &size),
-          size.width >= 2, size.height >= 2 else { return nil }
+          isDrawableWindowSize(width: size.width, height: size.height) else { return nil }
     return CGRect(origin: position, size: size)
 }
 
 private func appKitFrame(fromAX ax: CGRect) -> CGRect {
     let primary = NSScreen.screens.first { $0.frame.origin == .zero } ?? NSScreen.screens.first
     let height = primary?.frame.height ?? ax.height
-    return CGRect(x: ax.origin.x, y: height - ax.origin.y - ax.height, width: ax.width, height: ax.height)
-}
-
-private func roundRect(_ rect: CGRect) -> CGRect {
-    CGRect(
-        x: rect.origin.x.rounded(),
-        y: rect.origin.y.rounded(),
-        width: rect.width.rounded(),
-        height: rect.height.rounded()
-    )
+    return flippedAppKitFrame(ax: ax, primaryHeight: height)
 }
 
 final class FocusMonitor {
