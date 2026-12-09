@@ -5,6 +5,8 @@ let package = Package(
     name: "Blinders",
     platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "Blinders")
+        .target(name: "BlindersCore"),
+        .executableTarget(name: "Blinders", dependencies: ["BlindersCore"]),
+        .testTarget(name: "BlindersCoreTests", dependencies: ["BlindersCore"]),
     ]
 )

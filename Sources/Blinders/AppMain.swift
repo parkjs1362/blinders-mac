@@ -1,21 +1,19 @@
 import AppKit
 import Carbon
 import ServiceManagement
+import BlindersCore
 
 enum Copy {
     static var code: String {
-        let lang = Locale.preferredLanguages.first?.lowercased() ?? "en"
-        if lang.hasPrefix("ko") { return "ko" }
-        if lang.hasPrefix("ja") { return "ja" }
-        if lang.hasPrefix("zh") { return "zh" }
-        if lang.hasPrefix("es") { return "es" }
-        if lang.hasPrefix("de") { return "de" }
-        if lang.hasPrefix("fr") { return "fr" }
-        return "en"
+        languageCode(preferred: Locale.preferredLanguages.first)
     }
 
     static func s(_ strings: [String: String]) -> String {
-        strings[code] ?? strings["en"] ?? ""
+        let value = copyString(code: code, strings: strings)
+        if value.isEmpty && !strings.isEmpty {
+            Log.error(Log.app, "missing copy for \(code)")
+        }
+        return value
     }
 }
 
@@ -42,7 +40,10 @@ final class Hotkey {
         let hotKeyID = EventHotKeyID(signature: FourCharCode(0x424C4E44), id: 1)
         let modifiers = UInt32(cmdKey | optionKey | controlKey)
         let registerStatus = RegisterEventHotKey(UInt32(kVK_ANSI_D), modifiers, hotKeyID, target, 0, &hotKey)
-        registrationError = registerStatus == noErr ? installStatus : registerStatus
+        registrationError = hotkeyStatus(install: installStatus, register: registerStatus)
+        if registrationError != 0 {
+            Log.error(Log.app, "hotkey registration failed: \(registrationError)")
+        }
     }
 }
 
@@ -68,24 +69,28 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     override init() {
         let defaults = UserDefaults.standard
-        let stored = defaults.object(forKey: "percent") as? Int
-        let initial = ((stored ?? 50) / 10) * 10
-        percent = min(100, max(0, initial))
-        let saved = defaults.object(forKey: "savedPercent") as? Int
-        let savedInitial = ((saved ?? max(percent, 10)) / 10) * 10
-        savedPercent = min(100, max(10, savedInitial))
-        let menuBarStored = defaults.object(forKey: "showInMenuBar") as? Bool
-        let dockStored = defaults.object(forKey: "showInDock") as? Bool
-        var menuBarOn = menuBarStored ?? true
-        var dockOn = dockStored ?? true
-        if !menuBarOn && !dockOn {
-            menuBarOn = true
-            dockOn = true
-        }
-        showInMenuBar = menuBarOn
-        showInDock = dockOn
+        let percentRead = intPreference(defaults.object(forKey: "percent"))
+        let percentNorm = normalizePercent(percentRead.value)
+        percent = percentNorm.value
+        let savedRead = intPreference(defaults.object(forKey: "savedPercent"))
+        let savedNorm = normalizeSavedPercent(savedRead.value, percent: percent)
+        savedPercent = savedNorm.value
+        let menuRead = boolPreference(defaults.object(forKey: "showInMenuBar"))
+        let dockRead = boolPreference(defaults.object(forKey: "showInDock"))
+        let presence = resolvePresence(menuBar: menuRead.value, dock: dockRead.value)
+        showInMenuBar = presence.menuBar
+        showInDock = presence.dock
         super.init()
-        if menuBarStored == false && dockStored == false { storePresence() }
+        reportPreferences(
+            percentRead: percentRead,
+            percentNorm: percentNorm,
+            savedRead: savedRead,
+            savedNorm: savedNorm,
+            menuRead: menuRead,
+            dockRead: dockRead,
+            presence: presence
+        )
+        if presence.repairedBothOff { storePresence() }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -94,10 +99,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        assert(runDimTargetSelfCheck())
-        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
-           let image = NSImage(contentsOf: url) {
-            NSApp.applicationIconImage = image
+        if !runDimTargetSelfCheck() {
+            Log.error(Log.app, "dimTarget self-check failed")
+            assertionFailure("dimTarget self-check failed")
+        }
+        if !axCodesMatchSDK() {
+            Log.error(Log.app, "AX code self-check failed")
+            assertionFailure("AX code self-check failed")
+        }
+        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") {
+            if let image = NSImage(contentsOf: url) {
+                NSApp.applicationIconImage = image
+            } else {
+                Log.error(Log.app, "AppIcon.icns could not be read")
+            }
+        } else {
+            Log.error(Log.app, "AppIcon.icns is missing from the bundle")
         }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.isVisible = true
@@ -147,9 +164,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let panel = settings ?? makeSettings()
         settings = panel
         refreshSettings()
-        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
             ?? NSScreen.main
-            ?? NSScreen.screens[0]
+            ?? NSScreen.screens.first else {
+            Log.error(Log.app, "no display available for settings")
+            return
+        }
         panel.show(on: screen)
     }
 
@@ -428,7 +448,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func pause(minutes: Int) {
-        pauseUntil = Date().addingTimeInterval(Double(minutes) * 60)
+        guard let deadline = pauseDeadline(minutes: minutes, now: Date()) else {
+            Log.error(Log.app, "ignored pause of \(minutes) minutes")
+            return
+        }
+        pauseUntil = deadline
         armPause()
         render()
     }
@@ -441,9 +465,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var isPaused: Bool {
-        guard let pauseUntil else { return false }
-        if pauseUntil.timeIntervalSinceNow <= 0 {
-            self.pauseUntil = nil
+        guard pauseIsActive(until: pauseUntil, now: Date()) else {
+            if pauseUntil != nil { self.pauseUntil = nil }
             return false
         }
         return true
@@ -464,8 +487,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func remainingMinutes() -> Int {
         guard let pauseUntil else { return 1 }
-        let seconds = max(1, pauseUntil.timeIntervalSinceNow)
-        return max(1, Int((seconds / 60).rounded(.up)))
+        return remainingPauseMinutes(until: pauseUntil, now: Date())
     }
 
     private func store() {
@@ -491,7 +513,51 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             loginError = nil
         } catch {
-            loginError = error.localizedDescription
+            loginError = loginFailureText(error.localizedDescription)
+            Log.errorPrivate(Log.app, "login item update failed: \(loginError ?? "")")
+        }
+    }
+
+    private func loginFailureText(_ description: String) -> String {
+        if let text = nonemptyMessage(description) { return text }
+        return Copy.s([
+            "en": "Could not update the login item.",
+            "ko": "로그인 항목을 바꾸지 못했습니다.",
+            "ja": "ログイン項目を変更できませんでした。",
+            "zh": "无法更新登录项。",
+            "es": "No se pudo cambiar el arranque de sesión.",
+            "de": "Anmeldeobjekt konnte nicht geändert werden.",
+            "fr": "Impossible de modifier l'ouverture à la connexion.",
+        ])
+    }
+
+    private func reportPreferences(
+        percentRead: PreferenceRead<Int>,
+        percentNorm: (value: Int, adjusted: Bool),
+        savedRead: PreferenceRead<Int>,
+        savedNorm: (value: Int, adjusted: Bool),
+        menuRead: PreferenceRead<Bool>,
+        dockRead: PreferenceRead<Bool>,
+        presence: Presence
+    ) {
+        if case .invalid = percentRead {
+            Log.error(Log.app, "percent preference has an unexpected type")
+        } else if percentNorm.adjusted, let raw = percentRead.value {
+            Log.error(Log.app, "percent preference \(raw) adjusted to \(percentNorm.value)")
+        }
+        if case .invalid = savedRead {
+            Log.error(Log.app, "savedPercent preference has an unexpected type")
+        } else if savedNorm.adjusted, let raw = savedRead.value {
+            Log.error(Log.app, "savedPercent preference \(raw) adjusted to \(savedNorm.value)")
+        }
+        if case .invalid = menuRead {
+            Log.error(Log.app, "showInMenuBar preference has an unexpected type")
+        }
+        if case .invalid = dockRead {
+            Log.error(Log.app, "showInDock preference has an unexpected type")
+        }
+        if presence.repairedBothOff {
+            Log.error(Log.app, "menu bar and Dock were both off; showing both")
         }
     }
 
@@ -566,8 +632,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func pause60() { pause(minutes: 60) }
     @objc private func loginAction() { toggleLogin() }
     @objc private func openAX() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility") else {
+            Log.error(Log.app, "accessibility settings URL was invalid")
+            return
+        }
+        if !NSWorkspace.shared.open(url) {
+            Log.error(Log.app, "could not open Accessibility settings")
         }
     }
     @objc private func quit() { NSApp.terminate(nil) }
@@ -580,11 +650,11 @@ enum Main {
 
     static func main() {
         if CommandLine.arguments.contains("--self-check") {
-            if !runDimTargetSelfCheck() {
-                fputs("dimTarget self-check failed\n", stderr)
-                exit(1)
-            }
-            exit(0)
+            let dim = runDimTargetSelfCheck()
+            let ax = axCodesMatchSDK()
+            if !dim { fputs("dimTarget self-check failed\n", stderr) }
+            if !ax { fputs("AX code self-check failed\n", stderr) }
+            exit(dim && ax ? 0 : 1)
         }
         let app = NSApplication.shared
         let showDock = UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true

@@ -1,4 +1,5 @@
 import AppKit
+import BlindersCore
 
 /// Settings laid out like a Mac sidebar window: a page list on the left, the chosen page on the right.
 final class SettingsPanel: NSObject {
@@ -211,6 +212,10 @@ final class SettingsPanel: NSObject {
     }
 
     private func showPage(_ index: Int) {
+        guard let index = pageIndex(index, count: pages.count) else {
+            Log.error(Log.app, "settings page \(index) is out of range")
+            return
+        }
         page = index
         for row in rows {
             let on = row.tag == index
