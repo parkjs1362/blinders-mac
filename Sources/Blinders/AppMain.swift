@@ -4,14 +4,7 @@ import ServiceManagement
 
 enum Copy {
     static var code: String {
-        let lang = Locale.preferredLanguages.first?.lowercased() ?? "en"
-        if lang.hasPrefix("ko") { return "ko" }
-        if lang.hasPrefix("ja") { return "ja" }
-        if lang.hasPrefix("zh") { return "zh" }
-        if lang.hasPrefix("es") { return "es" }
-        if lang.hasPrefix("de") { return "de" }
-        if lang.hasPrefix("fr") { return "fr" }
-        return "en"
+        copyLanguageCode(Locale.preferredLanguages.first)
     }
 
     static func s(_ strings: [String: String]) -> String {
@@ -42,7 +35,7 @@ final class Hotkey {
         let hotKeyID = EventHotKeyID(signature: FourCharCode(0x424C4E44), id: 1)
         let modifiers = UInt32(cmdKey | optionKey | controlKey)
         let registerStatus = RegisterEventHotKey(UInt32(kVK_ANSI_D), modifiers, hotKeyID, target, 0, &hotKey)
-        registrationError = registerStatus == noErr ? installStatus : registerStatus
+        registrationError = hotkeyRegistrationError(installStatus: installStatus, registerStatus: registerStatus)
     }
 }
 
@@ -69,23 +62,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     override init() {
         let defaults = UserDefaults.standard
         let stored = defaults.object(forKey: "percent") as? Int
-        let initial = ((stored ?? 50) / 10) * 10
-        percent = min(100, max(0, initial))
+        percent = normalizedPercent(stored: stored)
         let saved = defaults.object(forKey: "savedPercent") as? Int
-        let savedInitial = ((saved ?? max(percent, 10)) / 10) * 10
-        savedPercent = min(100, max(10, savedInitial))
+        savedPercent = normalizedSavedPercent(stored: saved, percent: percent)
         let menuBarStored = defaults.object(forKey: "showInMenuBar") as? Bool
         let dockStored = defaults.object(forKey: "showInDock") as? Bool
-        var menuBarOn = menuBarStored ?? true
-        var dockOn = dockStored ?? true
-        if !menuBarOn && !dockOn {
-            menuBarOn = true
-            dockOn = true
-        }
-        showInMenuBar = menuBarOn
-        showInDock = dockOn
+        let presence = initialPresence(menuBarStored: menuBarStored, dockStored: dockStored)
+        showInMenuBar = presence.menuBar
+        showInDock = presence.dock
         super.init()
-        if menuBarStored == false && dockStored == false { storePresence() }
+        if presence.shouldStore { storePresence() }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -157,19 +143,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let panel = SettingsPanel()
         panel.onEnabled = { [weak self] on in
             guard let self else { return }
-            if on {
-                if self.percent == 0 { self.percent = self.savedPercent >= 10 ? self.savedPercent : 50 }
-            } else if self.percent > 0 {
-                self.savedPercent = self.percent
-                self.percent = 0
-            }
+            let next = setDimmingEnabled(DimmingState(percent: self.percent, savedPercent: self.savedPercent), on: on)
+            self.percent = next.percent
+            self.savedPercent = next.savedPercent
             self.store()
             self.render()
         }
         panel.onPercent = { [weak self] value in
             guard let self else { return }
-            self.savedPercent = value
-            self.percent = value
+            let next = setDimmingPercent(DimmingState(percent: self.percent, savedPercent: self.savedPercent), value: value)
+            self.percent = next.percent
+            self.savedPercent = next.savedPercent
             self.store()
             self.render()
         }
@@ -187,26 +171,30 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func setMenuBar(_ on: Bool) {
-        guard on || showInDock else {
+        let next = setMenuBarPresence(menuBar: showInMenuBar, dock: showInDock, on: on)
+        guard !next.rejected else {
             presenceNote = keepOneVisible
             refreshSettings()
             return
         }
         presenceNote = nil
-        showInMenuBar = on
+        showInMenuBar = next.menuBar
+        showInDock = next.dock
         storePresence()
         applyPresence(restoreSettings: true)
         refreshSettings()
     }
 
     private func setDock(_ on: Bool) {
-        guard on || showInMenuBar else {
+        let next = setDockPresence(menuBar: showInMenuBar, dock: showInDock, on: on)
+        guard !next.rejected else {
             presenceNote = keepOneVisible
             refreshSettings()
             return
         }
         presenceNote = nil
-        showInDock = on
+        showInMenuBar = next.menuBar
+        showInDock = next.dock
         storePresence()
         applyPresence(restoreSettings: true)
         refreshSettings()
@@ -265,8 +253,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func refreshSettings() {
         settings?.refresh(
             trusted: accessibilityTrusted(prompt: false),
-            enabled: percent > 0,
-            percent: percent == 0 ? savedPercent : percent,
+            enabled: dimmingEnabled(percent: percent),
+            percent: displayedDarkness(percent: percent, savedPercent: savedPercent),
             pausedMinutes: isPaused ? remainingMinutes() : nil,
             loginOn: loginIsOn(),
             loginError: loginError,
@@ -303,7 +291,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
-        if isPaused {
+        let power = powerMenu(isPaused: isPaused, percent: percent, trusted: trusted, fnDown: fnDown)
+        if power == .paused {
             let minutes = remainingMinutes()
             menu.addItem(item(Copy.s([
                 "en": "Resume · \(minutes) min",
@@ -317,11 +306,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(item(Copy.s([
                 "en": "Turn Off", "ko": "끄기", "ja": "オフ", "zh": "关闭", "es": "Apagar", "de": "Ausschalten", "fr": "Éteindre",
             ]), #selector(turnOffAction)))
-        } else if percent > 0 {
+        } else if case .dimming(let checked) = power {
             let off = item(Copy.s([
                 "en": "Turn Off", "ko": "끄기", "ja": "オフ", "zh": "关闭", "es": "Apagar", "de": "Ausschalten", "fr": "Éteindre",
             ]), #selector(primary))
-            off.state = (trusted && !fnDown) ? .on : .off
+            off.state = checked ? .on : .off
             menu.addItem(off)
         } else {
             menu.addItem(item(Copy.s([
@@ -329,7 +318,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ]), #selector(primary)))
         }
 
-        let brightness = percent == 0
+        let brightness = menuBrightnessIsOff(percent: percent)
             ? Copy.s([
                 "en": "Brightness off", "ko": "밝기 꺼짐", "ja": "明るさ オフ", "zh": "亮度 关", "es": "Brillo apagado", "de": "Helligkeit aus", "fr": "Luminosité désactivée",
             ])
@@ -386,7 +375,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard statusItem != nil else { return }
         let trusted = accessibilityTrusted(prompt: false)
         refreshSettings()
-        let show = trusted && percent > 0 && !isPaused && !fnDown
+        let show = shouldShowShade(trusted: trusted, percent: percent, paused: isPaused, fnDown: fnDown)
         let animated = show != wasShowing
         wasShowing = show
         if !show {
@@ -405,30 +394,27 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func primaryAction() {
-        if isPaused {
+        let outcome = primaryDimming(DimmingState(percent: percent, savedPercent: savedPercent), paused: isPaused)
+        if outcome.clearPause {
             clearPause()
             return
         }
-        if percent == 0 {
-            percent = savedPercent >= 10 ? savedPercent : 50
-        } else {
-            savedPercent = percent
-            percent = 0
-        }
+        percent = outcome.state.percent
+        savedPercent = outcome.state.savedPercent
         store()
         render()
     }
 
     private func step(_ delta: Int) {
-        let snapped = min(100, max(0, ((percent + delta) / 10) * 10))
-        if snapped > 0 { savedPercent = snapped }
-        percent = snapped
+        let next = stepDimming(DimmingState(percent: percent, savedPercent: savedPercent), delta: delta)
+        percent = next.percent
+        savedPercent = next.savedPercent
         store()
         render()
     }
 
     private func pause(minutes: Int) {
-        pauseUntil = Date().addingTimeInterval(Double(minutes) * 60)
+        pauseUntil = pauseDeadline(minutes: minutes, now: Date())
         armPause()
         render()
     }
@@ -441,19 +427,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var isPaused: Bool {
-        guard let pauseUntil else { return false }
-        if pauseUntil.timeIntervalSinceNow <= 0 {
-            self.pauseUntil = nil
-            return false
-        }
-        return true
+        let snap = pauseSnapshot(until: pauseUntil, now: Date())
+        pauseUntil = snap.until
+        return snap.active
     }
 
     private func armPause() {
         pauseTimer?.invalidate()
         guard let pauseUntil else { return }
         let left = pauseUntil.timeIntervalSinceNow
-        guard left > 0 else { return }
+        guard pauseIntervalIsOpen(left) else { return }
         let timer = Timer(timeInterval: left, repeats: false) { [weak self] _ in
             self?.pauseUntil = nil
             self?.render()
@@ -463,9 +446,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func remainingMinutes() -> Int {
-        guard let pauseUntil else { return 1 }
-        let seconds = max(1, pauseUntil.timeIntervalSinceNow)
-        return max(1, Int((seconds / 60).rounded(.up)))
+        remainingPauseMinutes(until: pauseUntil, now: Date())
     }
 
     private func store() {
@@ -520,21 +501,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         guard event.type == .scrollWheel, pointerOverStatusItem() else { return }
-        let delta = event.scrollingDeltaY
-        if event.hasPreciseScrollingDeltas {
-            scrollBucket += delta
-            while scrollBucket >= 8 {
-                scrollBucket -= 8
-                step(10)
-            }
-            while scrollBucket <= -8 {
-                scrollBucket += 8
-                step(-10)
-            }
-        } else if delta > 0 {
-            step(10)
-        } else if delta < 0 {
-            step(-10)
+        let adjustment = adjustBrightnessScroll(
+            bucket: scrollBucket,
+            delta: event.scrollingDeltaY,
+            precise: event.hasPreciseScrollingDeltas
+        )
+        scrollBucket = adjustment.bucket
+        for delta in adjustment.deltas {
+            step(delta)
         }
     }
 
@@ -551,8 +525,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func primary() { primaryAction() }
     @objc private func turnOffAction() {
-        if percent > 0 { savedPercent = percent }
-        percent = 0
+        let next = turnOffDimming(DimmingState(percent: percent, savedPercent: savedPercent))
+        percent = next.percent
+        savedPercent = next.savedPercent
         pauseUntil = nil
         pauseTimer?.invalidate()
         pauseTimer = nil
@@ -587,7 +562,7 @@ enum Main {
             exit(0)
         }
         let app = NSApplication.shared
-        let showDock = UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true
+        let showDock = launchShowsDock(stored: UserDefaults.standard.object(forKey: "showInDock") as? Bool)
         app.setActivationPolicy(showDock ? .regular : .accessory)
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: "com.joonit.blinders")
             .filter { $0.processIdentifier != getpid() }

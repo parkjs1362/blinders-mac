@@ -78,9 +78,21 @@ func readFront() -> FrontInfo {
     )
 }
 
+struct ScreenBox: Equatable {
+    var frame: CGRect
+    var displayID: CGDirectDisplayID
+}
+
 func coveredDisplayID(frame: CGRect?) -> CGDirectDisplayID? {
+    coveredDisplayID(
+        frame: frame,
+        screens: NSScreen.screens.map { ScreenBox(frame: $0.frame, displayID: $0.displayID) }
+    )
+}
+
+func coveredDisplayID(frame: CGRect?, screens: [ScreenBox]) -> CGDirectDisplayID? {
     guard let frame else { return nil }
-    for screen in NSScreen.screens {
+    for screen in screens {
         let overlap = screen.frame.intersection(frame)
         if overlap.isNull || overlap.isEmpty { continue }
         let ratio = (overlap.width * overlap.height) / (screen.frame.width * screen.frame.height)
@@ -107,18 +119,26 @@ private func axFrame(_ element: AXUIElement) -> CGRect? {
     var position = CGPoint.zero
     var size = CGSize.zero
     guard AXValueGetValue(positionRef as! AXValue, .cgPoint, &position),
-          AXValueGetValue(sizeRef as! AXValue, .cgSize, &size),
-          size.width >= 2, size.height >= 2 else { return nil }
+          AXValueGetValue(sizeRef as! AXValue, .cgSize, &size) else { return nil }
+    return windowFrameIfUsable(position: position, size: size)
+}
+
+func windowFrameIfUsable(position: CGPoint, size: CGSize) -> CGRect? {
+    guard size.width >= 2, size.height >= 2 else { return nil }
     return CGRect(origin: position, size: size)
+}
+
+func appKitFrame(fromAX ax: CGRect, primaryHeight: CGFloat) -> CGRect {
+    CGRect(x: ax.origin.x, y: primaryHeight - ax.origin.y - ax.height, width: ax.width, height: ax.height)
 }
 
 private func appKitFrame(fromAX ax: CGRect) -> CGRect {
     let primary = NSScreen.screens.first { $0.frame.origin == .zero } ?? NSScreen.screens.first
     let height = primary?.frame.height ?? ax.height
-    return CGRect(x: ax.origin.x, y: height - ax.origin.y - ax.height, width: ax.width, height: ax.height)
+    return appKitFrame(fromAX: ax, primaryHeight: height)
 }
 
-private func roundRect(_ rect: CGRect) -> CGRect {
+func roundRect(_ rect: CGRect) -> CGRect {
     CGRect(
         x: rect.origin.x.rounded(),
         y: rect.origin.y.rounded(),
@@ -154,7 +174,7 @@ final class FocusMonitor {
 
     private func poll() {
         ticks += 1
-        refresh(force: ticks % 4 == 0)
+        refresh(force: focusPollForcesRefresh(ticks))
     }
 
     private func refresh(force: Bool) {
@@ -203,4 +223,8 @@ final class FocusMonitor {
         observer = nil
         observedPID = -1
     }
+}
+
+func focusPollForcesRefresh(_ tick: Int) -> Bool {
+    tick % 4 == 0
 }
