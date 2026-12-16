@@ -55,11 +55,7 @@ final class SettingsPanel: NSObject {
 
     func show(on screen: NSScreen) {
         if !window.isVisible {
-            let size = window.frame.size
-            window.setFrameOrigin(NSPoint(
-                x: screen.visibleFrame.midX - size.width / 2,
-                y: screen.visibleFrame.midY - size.height / 2
-            ))
+            window.setFrameOrigin(settingsWindowOrigin(visibleFrame: screen.visibleFrame, windowSize: window.frame.size))
         }
         window.level = .floating
         window.makeKeyAndOrderFront(nil)
@@ -70,7 +66,7 @@ final class SettingsPanel: NSObject {
         ignoreControl = true
         permissionBox.isHidden = trusted
         power.state = enabled ? .on : .off
-        slider.integerValue = min(90, max(10, percent))
+        slider.integerValue = clampedDarkness(percent)
         percentLabel.stringValue = "\(slider.integerValue)%"
         menuBar.state = menuBarOn ? .on : .off
         dock.state = dockOn ? .on : .off
@@ -475,7 +471,7 @@ final class SettingsPanel: NSObject {
 
     @objc private func sliderChanged() {
         guard !ignoreControl else { return }
-        let value = min(90, max(10, slider.integerValue))
+        let value = clampedDarkness(slider.integerValue)
         percentLabel.stringValue = "\(value)%"
         onPercent(value)
     }
