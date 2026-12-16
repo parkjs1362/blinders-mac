@@ -1,4 +1,5 @@
 import AppKit
+import BlindersCore
 
 final class ShadeWindow: NSWindow {
     let displayID: CGDirectDisplayID
@@ -35,16 +36,16 @@ final class ShadeWindow: NSWindow {
 final class Overlay {
     private var windows: [CGDirectDisplayID: ShadeWindow] = [:]
     private var effectOn = false
-    private var hideToken = 0
+    private var hideGeneration = HideGeneration()
 
     func apply(target: DimTarget, percent: Int, covered: CGDirectDisplayID?, animated: Bool) {
         syncScreens()
-        let alpha = CGFloat(percent) / 100
+        let alpha = CGFloat(shadeAlpha(percent: percent))
         switch target {
         case .hidden:
             hideAll(animated: animated)
         case .behind(let id):
-            let fade = animated && !effectOn
+            let fade = overlayShouldFadeIn(animated: animated, effectOn: effectOn)
             for window in windows.values {
                 if window.displayID == covered {
                     window.alphaValue = 0
@@ -55,17 +56,19 @@ final class Overlay {
             }
             effectOn = true
         case .coverAll:
-            let fade = animated && !effectOn
+            let fade = overlayShouldFadeIn(animated: animated, effectOn: effectOn)
             for window in windows.values {
                 orderFront(window, alpha: alpha, fadeIn: fade)
             }
             effectOn = true
+        @unknown default:
+            hideAll(animated: animated)
         }
     }
 
     private func order(_ window: ShadeWindow, below id: CGWindowID, alpha: CGFloat, fadeIn: Bool) {
         window.level = .normal
-        let fade = fadeIn && window.alphaValue < 0.01 && !reduceMotion
+        let fade = windowShouldFade(fadeIn: fadeIn, alpha: Double(window.alphaValue), reduceMotion: reduceMotion)
         if fade { window.alphaValue = 0 }
         window.order(.below, relativeTo: Int(id))
         if fade {
@@ -80,7 +83,7 @@ final class Overlay {
 
     private func orderFront(_ window: ShadeWindow, alpha: CGFloat, fadeIn: Bool) {
         window.level = .normal
-        let fade = fadeIn && window.alphaValue < 0.01 && !reduceMotion
+        let fade = windowShouldFade(fadeIn: fadeIn, alpha: Double(window.alphaValue), reduceMotion: reduceMotion)
         if fade { window.alphaValue = 0 }
         window.orderFrontRegardless()
         if fade {
@@ -94,17 +97,16 @@ final class Overlay {
     }
 
     private func hideAll(animated: Bool) {
-        hideToken += 1
-        let token = hideToken
-        let fade = animated && effectOn && !reduceMotion
+        let token = hideGeneration.next()
+        let fade = overlayShouldFadeOut(animated: animated, effectOn: effectOn, reduceMotion: reduceMotion)
         for window in windows.values {
-            if fade && window.isVisible && window.alphaValue > 0.01 {
+            if windowShouldFadeOut(fadeOut: fade, isVisible: window.isVisible, alpha: Double(window.alphaValue)) {
                 NSAnimationContext.runAnimationGroup({ context in
                     context.duration = 0.2
                     window.animator().alphaValue = 0
                 }, completionHandler: {
                     DispatchQueue.main.async {
-                        guard self.hideToken == token else { return }
+                        guard self.hideGeneration.isCurrent(token) else { return }
                         window.orderOut(nil)
                     }
                 })
