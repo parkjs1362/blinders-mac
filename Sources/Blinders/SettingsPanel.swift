@@ -1,4 +1,5 @@
 import AppKit
+import BlindersCore
 
 /// Settings laid out like a Mac sidebar window: a page list on the left, the chosen page on the right.
 final class SettingsPanel: NSObject {
@@ -70,7 +71,7 @@ final class SettingsPanel: NSObject {
         ignoreControl = true
         permissionBox.isHidden = trusted
         power.state = enabled ? .on : .off
-        slider.integerValue = min(90, max(10, percent))
+        slider.integerValue = clampedDarkness(percent)
         percentLabel.stringValue = "\(slider.integerValue)%"
         menuBar.state = menuBarOn ? .on : .off
         dock.state = dockOn ? .on : .off
@@ -475,7 +476,7 @@ final class SettingsPanel: NSObject {
 
     @objc private func sliderChanged() {
         guard !ignoreControl else { return }
-        let value = min(90, max(10, slider.integerValue))
+        let value = clampedDarkness(slider.integerValue)
         percentLabel.stringValue = "\(value)%"
         onPercent(value)
     }

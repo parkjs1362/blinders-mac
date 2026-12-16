@@ -1,54 +1,11 @@
 import AppKit
 import ApplicationServices
+import BlindersCore
 
 // Private, but it is the call that returns a window number with only the
 // Accessibility permission. Screen Recording is not required.
 @_silgen_name("_AXUIElementGetWindow")
 private func axWindowID(_ element: AXUIElement, _ identifier: UnsafeMutablePointer<CGWindowID>) -> AXError
-
-enum DimTarget: Equatable, CustomStringConvertible {
-    case behind(CGWindowID)
-    case coverAll
-    case hidden
-
-    var description: String {
-        switch self {
-        case .behind(let id): return "behind(\(id))"
-        case .coverAll: return "coverAll"
-        case .hidden: return "hidden"
-        }
-    }
-}
-
-func dimTarget(bundleID: String?, windowID: CGWindowID?) -> DimTarget {
-    if let windowID, windowID != 0 {
-        return .behind(windowID)
-    }
-    if bundleID == "com.apple.finder" {
-        return .hidden
-    }
-    return .coverAll
-}
-
-func runDimTargetSelfCheck() -> Bool {
-    let cases: [(String?, CGWindowID?, DimTarget)] = [
-        ("com.apple.Safari", 5, .behind(5)),
-        ("com.apple.finder", nil, .hidden),
-        ("com.apple.finder", 0, .hidden),
-        ("com.google.Chrome", nil, .coverAll),
-        (nil, nil, .coverAll),
-    ]
-    for (bundle, wid, expected) in cases where dimTarget(bundleID: bundle, windowID: wid) != expected {
-        return false
-    }
-    return true
-}
-
-struct FrontInfo: Equatable {
-    var bundleID: String?
-    var windowID: CGWindowID?
-    var frame: CGRect?
-}
 
 func accessibilityTrusted(prompt: Bool) -> Bool {
     guard prompt else { return AXIsProcessTrusted() }
@@ -70,25 +27,27 @@ func readFront() -> FrontInfo {
     }
     let window = ref as! AXUIElement
     var wid: CGWindowID = 0
-    let gotID = axWindowID(window, &wid) == .success && wid != 0
+    let copySucceeded = axWindowID(window, &wid) == .success
     return FrontInfo(
         bundleID: bundleID,
-        windowID: gotID ? wid : nil,
-        frame: axFrame(window).map { roundRect(appKitFrame(fromAX: $0)) }
+        windowID: resolvedWindowID(copySucceeded: copySucceeded, rawID: wid),
+        frame: axFrame(window)
     )
 }
 
-func coveredDisplayID(frame: CGRect?) -> CGDirectDisplayID? {
-    guard let frame else { return nil }
-    for screen in NSScreen.screens {
-        let overlap = screen.frame.intersection(frame)
-        if overlap.isNull || overlap.isEmpty { continue }
-        let ratio = (overlap.width * overlap.height) / (screen.frame.width * screen.frame.height)
-        if ratio > 0.9 {
-            return screen.displayID
-        }
+func coveredDisplayID(frame: BlindersRect?) -> CGDirectDisplayID? {
+    let screens = NSScreen.screens.map { screen in
+        DisplayBounds(
+            id: screen.displayID,
+            frame: BlindersRect(
+                x: Double(screen.frame.origin.x),
+                y: Double(screen.frame.origin.y),
+                width: Double(screen.frame.width),
+                height: Double(screen.frame.height)
+            )
+        )
     }
-    return nil
+    return coveredDisplay(frame: frame, screens: screens)
 }
 
 extension NSScreen {
@@ -98,7 +57,7 @@ extension NSScreen {
     }
 }
 
-private func axFrame(_ element: AXUIElement) -> CGRect? {
+private func axFrame(_ element: AXUIElement) -> BlindersRect? {
     var positionRef: CFTypeRef?
     var sizeRef: CFTypeRef?
     guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionRef) == .success,
@@ -107,23 +66,20 @@ private func axFrame(_ element: AXUIElement) -> CGRect? {
     var position = CGPoint.zero
     var size = CGSize.zero
     guard AXValueGetValue(positionRef as! AXValue, .cgPoint, &position),
-          AXValueGetValue(sizeRef as! AXValue, .cgSize, &size),
-          size.width >= 2, size.height >= 2 else { return nil }
-    return CGRect(origin: position, size: size)
-}
-
-private func appKitFrame(fromAX ax: CGRect) -> CGRect {
-    let primary = NSScreen.screens.first { $0.frame.origin == .zero } ?? NSScreen.screens.first
-    let height = primary?.frame.height ?? ax.height
-    return CGRect(x: ax.origin.x, y: height - ax.origin.y - ax.height, width: ax.width, height: ax.height)
-}
-
-private func roundRect(_ rect: CGRect) -> CGRect {
-    CGRect(
-        x: rect.origin.x.rounded(),
-        y: rect.origin.y.rounded(),
-        width: rect.width.rounded(),
-        height: rect.height.rounded()
+          AXValueGetValue(sizeRef as! AXValue, .cgSize, &size) else { return nil }
+    let screens = NSScreen.screens.map { screen in
+        ScreenOrigin(
+            x: Double(screen.frame.origin.x),
+            y: Double(screen.frame.origin.y),
+            height: Double(screen.frame.height)
+        )
+    }
+    return convertedWindowFrame(
+        axX: Double(position.x),
+        axY: Double(position.y),
+        axWidth: Double(size.width),
+        axHeight: Double(size.height),
+        screens: screens
     )
 }
 
@@ -133,7 +89,7 @@ final class FocusMonitor {
     private var observer: AXObserver?
     private var observedPID: pid_t = -1
     private var timer: Timer?
-    private var ticks = 0
+    private var scheduler = PollScheduler()
     private var last = FrontInfo(bundleID: nil, windowID: nil, frame: nil)
 
     func start() {
@@ -153,8 +109,7 @@ final class FocusMonitor {
     }
 
     private func poll() {
-        ticks += 1
-        refresh(force: ticks % 4 == 0)
+        refresh(force: scheduler.poll())
     }
 
     private func refresh(force: Bool) {
@@ -162,7 +117,7 @@ final class FocusMonitor {
             watch(pid: app.processIdentifier)
         }
         let next = readFront()
-        if force || next != last {
+        if shouldPublishFront(force: force, next: next, last: last) {
             last = next
             info = next
             onChange()
